@@ -14,10 +14,9 @@ export default function DeviceSidebar({
   devices, selected, onSelect, onDevicesChanged, tab, setTab, open, onClose,
 }) {
   const [label, setLabel] = useState('');
-  const [newKey, setNewKey] = useState(null);
+  const [created, setCreated] = useState(null);
   const [pairing, setPairing] = useState(false);
   const [pairError, setPairError] = useState('');
-  const [copied, setCopied] = useState(false);
 
   async function pairDevice(e) {
     e.preventDefault();
@@ -26,23 +25,14 @@ export default function DeviceSidebar({
     setPairError('');
     try {
       const { data } = await client.post('/api/devices', { label: label.trim() });
-      setNewKey(data.device.deviceKey);
+      setCreated(data.device.label);
       setLabel('');
-      setCopied(false);
       onDevicesChanged();
     } catch (err) {
       setPairError(err.response?.data?.error || err.message || 'Could not pair device');
     } finally {
       setPairing(false);
     }
-  }
-
-  async function copyKey() {
-    try {
-      await navigator.clipboard.writeText(newKey);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } catch { /* clipboard unavailable */ }
   }
 
   function go(id) {
@@ -94,20 +84,19 @@ export default function DeviceSidebar({
               onChange={(e) => setLabel(e.target.value)}
             />
             <button className="btn btn-primary full" type="submit" disabled={pairing || !label.trim()}>
-              {pairing ? <span className="spinner" /> : <Icon name="plus" size={16} />} Pair device
+              {pairing ? <span className="spinner" /> : <Icon name="plus" size={16} />} Add device
             </button>
           </form>
           {pairError && <div className="banner error small">{pairError}</div>}
-          {newKey && (
+          {created && (
             <div className="pair-key">
-              <strong>Pairing key</strong>
-              <p>Enter this key once in the phone app.</p>
-              <code>{newKey}</code>
+              <strong>Device created</strong>
+              <p>
+                On the phone, enter <b>{created}</b> and your account password.
+                No pairing key is needed.
+              </p>
               <div className="pair-key-actions">
-                <button className="btn btn-sm" onClick={copyKey}>
-                  <Icon name={copied ? 'check' : 'file'} size={15} /> {copied ? 'Copied' : 'Copy key'}
-                </button>
-                <button className="btn btn-sm" onClick={() => setNewKey(null)}>Done</button>
+                <button className="btn btn-sm" onClick={() => setCreated(null)}>Done</button>
               </div>
             </div>
           )}

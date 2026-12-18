@@ -9,11 +9,13 @@ export default function LiveMicTab({ device, liveEvent }) {
   const [call, setCall] = useState(null);
   const [autoListen, setAutoListen] = useState(() => localStorage.getItem('fl_auto_live_audio') !== '0');
   const [error, setError] = useState('');
+  const [capture, setCapture] = useState(null);
   const wsRef = useRef(null);
   const audioCtxRef = useRef(null);
   const nextTimeRef = useRef(0);
   const listeningRef = useRef(false);
   const modeRef = useRef('mic');
+  const callRef = useRef(null);
 
   const stop = useCallback(() => {
     listeningRef.current = false;
@@ -46,16 +48,18 @@ export default function LiveMicTab({ device, liveEvent }) {
       try { await ctx.resume(); } catch { /* needs a click */ }
       nextTimeRef.current = ctx.currentTime;
 
-      // Manual mode also turns on the phone mic. Call mode only listens to
-      // the call audio that the phone is already sending.
-      const mic = reason === 'call' ? '0' : '1';
+      // During a call, listen to the call stream that the phone already
+      // sends. Normal manual listening turns on the phone microphone.
+      const activeCall = callRef.current === 'offhook' || callRef.current === 'ringing';
+      const listenToCall = reason === 'call' || (activeCall && reason !== 'mic');
+      const mic = listenToCall ? '0' : '1';
       const url = `${wsBase()}/ws/audio?token=${encodeURIComponent(token)}&deviceId=${device._id}&mic=${mic}`;
       const ws = new WebSocket(url);
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
-      modeRef.current = reason === 'call' ? 'call' : 'mic';
+      modeRef.current = listenToCall ? 'call' : 'mic';
       setMode(modeRef.current);
-      setStatus(reason === 'call' ? 'connecting to call…' : 'connecting…');
+      setStatus(listenToCall ? 'connecting to call…' : 'connecting…');
 
       ws.onopen = () => {
         if (wsRef.current !== ws) return;
@@ -82,6 +86,11 @@ export default function LiveMicTab({ device, liveEvent }) {
           return;
         }
         if (!evt.data || evt.data.byteLength === 0) return;
+        // Do not queue old audio while the browser blocks sound. Play only
+        // fresh audio after the user enables sound.
+        if (ctx.state !== 'running') return;
+        if (nextTimeRef.current < ctx.currentTime) nextTimeRef.current = ctx.currentTime;
+        if (nextTimeRef.current > ctx.currentTime + 2) nextTimeRef.current = ctx.currentTime;
         const int16 = new Int16Array(evt.data);
         const float32 = new Float32Array(int16.length);
         for (let i = 0; i < int16.length; i++) float32[i] = int16[i] / 32768;
@@ -103,9 +112,37 @@ export default function LiveMicTab({ device, liveEvent }) {
   useEffect(() => () => stop(), [device._id, stop]);
 
   useEffect(() => {
+    // Browsers block sound until the user taps or presses a key. Resume on
+    // any interaction instead of waiting for the small button only.
+    const unlock = () => {
+      const ctx = audioCtxRef.current;
+      if (!ctx) return;
+      if (ctx.state === 'suspended') {
+        ctx.resume().then(() => {
+          nextTimeRef.current = ctx.currentTime;
+          setStatus((s) => (s === 'tap Enable sound' ? 'live' : s));
+        }).catch(() => { /* ignore */ });
+      }
+    };
+    document.addEventListener('pointerdown', unlock);
+    document.addEventListener('keydown', unlock);
+    return () => {
+      document.removeEventListener('pointerdown', unlock);
+      document.removeEventListener('keydown', unlock);
+    };
+  }, []);
+
+  useEffect(() => {
     const ev = liveEvent?.event;
-    if (!ev || ev.deviceId !== device._id || ev.type !== 'call.state') return;
+    if (!ev || ev.deviceId !== device._id) return;
+    if (ev.type === 'call.audio') {
+      setCapture({ state: ev.state, source: ev.source || null });
+      return;
+    }
+    if (ev.type !== 'call.state') return;
+    callRef.current = ev.state;
     setCall(ev.state === 'idle' ? null : ev);
+    if (ev.state === 'idle') setCapture(null);
     if (ev.state === 'ringing' || ev.state === 'offhook') {
       if (autoListen && !listeningRef.current) start('call');
     } else if (ev.state === 'idle' && modeRef.current === 'call' && listeningRef.current) {
@@ -116,7 +153,10 @@ export default function LiveMicTab({ device, liveEvent }) {
   async function enableSound() {
     const ctx = audioCtxRef.current;
     if (ctx) {
-      try { await ctx.resume(); } catch { /* ignore */ }
+      try {
+        await ctx.resume();
+        nextTimeRef.current = ctx.currentTime;
+      } catch { /* ignore */ }
     }
     setStatus('live');
   }
@@ -161,6 +201,19 @@ export default function LiveMicTab({ device, liveEvent }) {
         </div>
       </div>
 
+      {capture?.state === 'blocked' && (
+        <div className="banner error" style={{ marginBottom: 14 }}>
+          <Icon name="info" size={17} />
+          <div>
+            <strong>The phone blocks call audio</strong>
+            <span>
+              Android returned silence from every audio source. No app can record calls on this phone
+              without system support. Try speakerphone, or use a phone that allows call recording.
+            </span>
+          </div>
+        </div>
+      )}
+
       <div className="live-audio-grid">
         <div className="card audio-stage">
           <div className={`audio-orb ${listening ? 'on' : ''}`}>
@@ -183,6 +236,7 @@ export default function LiveMicTab({ device, liveEvent }) {
             </span>
             {mode === 'call' && listening && <span className="pill">call audio</span>}
             {mode === 'mic' && listening && <span className="pill">phone mic</span>}
+            {capture?.state === 'on' && capture.source && <span className="pill">source: {capture.source}</span>}
           </div>
           <div className="audio-buttons">
             {audioSuspended && (
@@ -190,7 +244,7 @@ export default function LiveMicTab({ device, liveEvent }) {
             )}
             {listening && mode === 'call' ? (
               <>
-                <button className="btn btn-primary" onClick={() => { stop(); setTimeout(() => start('manual'), 300); }}>
+                <button className="btn btn-primary" onClick={() => { stop(); setTimeout(() => start('mic'), 300); }}>
                   <Icon name="mic" size={16} /> Listen to phone mic
                 </button>
                 <button className="btn btn-danger" onClick={stop}><Icon name="stop" size={16} /> Stop</button>
